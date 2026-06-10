@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Xcel Outages</title>
+    <style>
+        body { font-family: -apple-system, BlinkMacsystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; max-width: 600px; margin: auto; padding: 15px; line-height: 1.5; color: #333; }
+        h1 { font-size: 1.5rem; margin-bottom: 0.5rem; }
+        h2 { font-size: 1rem; margin-bottom: 0.5rem; }
+        .controls { background: #f0f0f0; padding: 15px; border-radius: 8px; margin-bottom: 20px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+        .controls input { padding: 8px; border: 1px solid #ccc; border-radius: 4px; width: 80px; }
+        .controls button { padding: 8px 15px; border: none; background-color: #007bff; color: white; border-radius: 4px; cursor: pointer; }
+        .controls button:hover { background-color: #0056b3; }
+        .status { font-size: 0.9rem; margin-bottom: 15px; color: #666; }
+        .outage-card { border-bottom: 1px solid #eee; padding: 10px 0; }
+        .outage-card:last-child { border-bottom: none; }
+        .outage-info { font-weight: bold; }
+        .outage-meta { font-size: 0.85rem; color: #666; }
+        .error { color: #d9534f; font-weight: bold; }
+        .loading { color: #5bc0de; }
+    </style>
+</head>
+<body>
+
+    <h1>Xcel Outages</h1>
+    <p>A lightweight site for viewing Xcel's outages, for use on slow connections.<br>Vibe-coded with gemma4 by <a href="https://jltml.me">Jack MapelLentz</a>.</p>
+    <div class="controls">
+        <label for="radius">Radius (miles):</label>
+        <input type="number" id="radius" value="2" min="1" max="250">
+        <button id="refresh-btn">Refresh</button>
+    </div>
+
+    <div id="status" class="status">Initializing...</div>
+    <div id="outages-list"></div>
+
+    <script>
+        const DATA_URL = 'https://xcelenergy.datacapable.com/datacapable/v2/cache/p/xcelenergy/map/events';
+        let userLocation = null;
+
+        const statusEl = document.getElementById('status');
+        const listEl = document.getElementById('outages-list');
+        const radiusInput = document.getElementById('radius');
+        const refreshBtn = document.getElementById('refresh-btn');
+
+        /**
+         * Haversine formula to calculate distance between two points in miles.
+         */
+        function getDistance(lat1, lon1, lat2, lon2) {
+            const R = 3958.8; // Earth radius in miles
+            const dLat = (lat2 - lat1) * Math.PI / 180;
+            const dLon = (lon2 - lon1) * Math.PI / 180;
+            const a = Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+                      Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) *
+                      Math.sin(dLon / 2) * Math.sin(dLon / 2);
+            const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+            return R * c;
+        }
+
+        function updateStatus(message, type = '') {
+            statusEl.textContent = message;
+            statusEl.className = 'status ' + type;
+        }
+
+        async function loadData() {
+            if (!userLocation) {
+                updateStatus('Waiting for location access...', 'loading');
+                return;
+            }
+
+            const radius = parseFloat(radiusInput.value);
+            if (isNaN(radius) || radius <= 0) {
+                updateStatus('Please enter a valid radius.', 'error');
+                return;
+            }
+
+            updateStatus('Fetching data...', 'loading');
+            listEl.innerHTML = '';
+
+            try {
+                const response = await fetch(DATA_URL);
+                if (!response.ok) {
+                    throw new Error(`HTTP error! status: ${response.status}`);
+                }
+                const data = await response.json();
+
+                // The endpoint might return an object containing an array or just the array itself.
+                let events = Array.isArray(data) ? data : (data.events || []);
+
+                if (events.length === 0 && !Array.isArray(data)) {
+                    updateStatus('No data found in response format.', 'error');
+                    return;
+                }
+
+                // Filter by radius and proximity to user location
+                const filtered = events.filter(event => {
+                    // Check if event has lat/lon. Some systems use latitude/longitude or similar.
+                    const lat = event.latitude !== undefined ? event.latitude : (event.lat !== undefined ? event.lat : null);
+                    const lon = event.longitude !== undefined ? event.longitude : (event.lon !== undefined ? event.lon : null);
+
+                    if (lat === null || lon === null) return false;
+
+                    const dist = getDistance(userLocation.latitude, userLocation.longitude, lat, lon);
+                    event._dist = dist; // Store distance for sorting and display
+                    return dist <= radius;
+                });
+
+                // Sort by closest first
+                filtered.sort((a, b) => a._dist - b._dist);
+
+                if (filtered.length === 0) {
+                    updateStatus(`No outages found within ${radius} miles.`, '');
+                } else {
+                    updateStatus(`Found ${filtered.length} outages within ${radius} miles.`, '');
+                    renderOutages(filtered);
+                }
+
+            } catch (error) {
+                console.error('Fetch error:', error);
+                updateStatus(`Error: ${error.message}`, 'error');
+            }
+        }
+
+        function renderOutages(events) {
+            listEl.innerHTML = '';
+            events.forEach(event => {
+                const card = document.createElement('div');
+                card.className = 'outage-card';
+
+                const cityMatch = event.additionalProperties && event.additionalProperties.find(p => p.property === 'city');
+                const city = cityMatch ? ` (${cityMatch.value})` : '';
+
+                const typeMatch = event.additionalProperties && event.additionalProperties.find(p => p.property === 'outagetype');
+                const type = typeMatch ? ` - ${typeMatch.value}` : '';
+
+                const info = document.createElement('div');
+                info.className = 'outage-info';
+                info.textContent = (event.title || '') + city + type;
+
+                const meta = document.createElement('div');
+                meta.className = 'outage-meta';
+                const peopleText = event.numPeople ? `, ${event.numPeople} affected` : '';
+                meta.textContent = `${event._dist.toFixed(2)} miles away${peopleText}`;
+
+                const timeInfo = document.createElement('div');
+                timeInfo.className = 'outage-meta';
+                timeInfo.style.fontSize = '0.8rem';
+
+                const formatDate = (ts) => new Date(ts).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' });
+                const timeParts = [];
+                if (event.startTime) timeParts.push(`Started: ${formatDate(event.startTime)}`);
+                if (event.etrTime) timeParts.push(`Estimate: ${formatDate(event.etrTime)}`);
+                if (event.lastUpdatedTime) timeParts.push(`Updated: ${formatDate(event.lastUpdatedTime)}`);
+
+                const timeText = timeParts.join(' | ');
+
+                if (timeText) {
+                    timeInfo.textContent = timeText;
+                }
+
+                card.appendChild(info);
+                card.appendChild(meta);
+                if (timeText) card.appendChild(timeInfo);
+
+                const commentMatch = event.additionalProperties && event.additionalProperties.find(p => p.property === 'comments');
+                const comment = commentMatch ? commentMatch.value : '';
+
+                if (comment) {
+                    const commentDiv = document.createElement('div');
+                    commentDiv.className = 'outage-meta';
+                    commentDiv.style.fontStyle = 'italic';
+                    commentDiv.style.marginTop = '5px';
+                    commentDiv.textContent = comment;
+                    card.appendChild(commentDiv);
+                }
+
+                listEl.appendChild(card);
+            });
+        }
+
+        function getLocation() {
+            if (!navigator.geolocation) {
+                updateStatus('Geolocation is not supported by your browser.', 'error');
+                return;
+            }
+
+            updateStatus('Requesting location...', 'loading');
+
+            navigator.geolocation.getCurrentPosition(
+                (position) => {
+                    userLocation = position.coords;
+                    updateStatus('Location acquired.', '');
+                    loadData();
+                },
+                (error) => {
+                    let msg = 'Error obtaining location: ';
+                    switch (error.code) {
+                        case error.PERMISSION_DENIED:
+                            msg += 'User denied the request for Geolocation.';
+                            break;
+                        case error.POSITION_UNAVAILABLE:
+                            msg += 'Location information is unavailable.';
+                            break;
+                        case error.TIMEOUT:
+                            msg += 'The request to get user location timed out.';
+                            break;
+                        case error.UNKNOWN_ERROR:
+                            msg += 'An unknown error occurred.';
+                            break;
+                    }
+                    updateStatus(msg, 'error');
+                },
+                { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
+            );
+        }
+
+        // Event Listeners
+        refreshBtn.addEventListener('click', loadData);
+
+        // Initialize
+        getLocation();
+    </script>
+</body>
+</html>
